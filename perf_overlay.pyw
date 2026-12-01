@@ -483,9 +483,14 @@ class Overlay:
                     user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_TOPMOST)
                     user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0,
                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-                cover = self._cover_hwnd()
-                if cover:
+                raised = False
+                for _ in range(4):        # 一次抬过所有压在上面的窗口，避免每层各等一轮
+                    cover = self._cover_hwnd()
+                    if not cover:
+                        break
                     self._raise_above(cover)
+                    raised = True
+                if raised:
                     now = time.time()
                     if now - getattr(self, "_z_log_at", 0.0) > 60:
                         self._z_log_at = now
