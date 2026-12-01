@@ -70,6 +70,17 @@ ERROR_ALREADY_EXISTS = 183
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 
+# 这些是系统临时浮层（右键菜单、提示、输入法候选、开始菜单等）的窗口类名。它们压在
+# 悬浮窗上面是正常现象，追着它们抬升会让用户点不到菜单或看不到候选词，故不参与自愈。
+SYSTEM_POPUPS = ("#32768", "tooltips_class32", "CLIMM32Window", "IME",
+                 "Windows.UI.Core.CoreWindow", "ForegroundStaging",
+                 "TaskListThumbnailWnd", "XamlExplorerHostIslandWindow")
+
+def _class_name(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, buf, 64)
+    return buf.value
+
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY, WM_NULL = 0x0312, 0x0000
@@ -462,37 +473,65 @@ class Overlay:
             pass
 
     def _watch_zorder(self) -> None:
-        """置顶带的顺序可能被系统重排：样式位还在，但窗口已经掉到普通窗口下面。
-        每 2 秒沿 z 序往上查一次，只要发现有非置顶的可见窗口压在自己上面就重申置顶。
+        """置顶带的顺序可能被系统重排：样式位还在，但窗口已经掉到别的窗口下面。
+        每 2 秒沿 z 序往上查一次，有可见窗口真正压在自己身上就把自己插到它前面。
         只改 z 序，位置和大小都不动，用户无感。"""
         try:
             if self.cfg.get("always_on_top") and self.hwnd and self._visible:
-                if self._is_covered():
+                ex = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
+                if not (ex & WS_EX_TOPMOST):          # 置顶位被系统清掉时先恢复
+                    user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_TOPMOST)
                     user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0,
                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                cover = self._cover_hwnd()
+                if cover:
+                    self._raise_above(cover)
                     now = time.time()
                     if now - getattr(self, "_z_log_at", 0.0) > 60:
                         self._z_log_at = now
-                        log("检测到悬浮窗被普通窗口压住，已重申置顶")
+                        log("检测到悬浮窗被其他窗口遮挡，已重新置顶")
         except Exception as exc:
             log(f"置顶检查失败: {type(exc).__name__}: {exc}")
         self.root.after(2000, self._watch_zorder)
 
-    def _is_covered(self) -> bool:
-        """沿 GW_HWNDPREV 往 z 序上方走：遇到非置顶的可见大窗口即视为被压住。"""
+    def _cover_hwnd(self):
+        """沿 GW_HWNDPREV 往上找第一个真正盖住本窗口的别家窗口。
+
+        不能只看对方的置顶位：置顶带内部同样分前后，别的置顶窗口（游戏、播放器、
+        系统面板等）一样会压在下面；而 SetWindowPos(HWND_TOPMOST) 对已经置顶的
+        窗口并不改变它在置顶带内的次序 —— 这正是当初“楼上窗口一开就被盖住”的原因。
+        所以只判断三件事：可见、属于别的进程、矩形与本窗口有实际重叠。"""
+        if not self.hwnd:
+            return None
+        mine = wintypes.RECT()
+        if not user32.GetWindowRect(self.hwnd, ctypes.byref(mine)):
+            return None
+        me = os.getpid()
         hwnd = user32.GetWindow(self.hwnd, GW_HWNDPREV)
         for _ in range(200):
             if not hwnd:
-                return False
-            if bool(user32.IsWindowVisible(hwnd)):
-                ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
-                if not (ex & WS_EX_TOPMOST):
-                    r = wintypes.RECT()
-                    user32.GetWindowRect(hwnd, ctypes.byref(r))
-                    if (r.right - r.left) * (r.bottom - r.top) > 4096:
-                        return True
+                return None
+            if user32.IsWindowVisible(hwnd):
+                r = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(r)) \
+                        and min(mine.right, r.right) > max(mine.left, r.left) \
+                        and min(mine.bottom, r.bottom) > max(mine.top, r.top):
+                    pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value != me and _class_name(hwnd) not in SYSTEM_POPUPS:
+                        return hwnd
             hwnd = user32.GetWindow(hwnd, GW_HWNDPREV)
-        return False
+        return None
+
+    def _raise_above(self, cover) -> None:
+        """把本窗口插到 cover 前面那个窗口的位置，也就是压在 cover 上面。
+
+        对已经是置顶的窗口，必须这样指定插入位置；直接 SetWindowPos(HWND_TOPMOST)
+        对置顶带内的次序无效（实测不生效）。cover 已经是最高层时 after 传空，
+        等价于放到 z 序最前。"""
+        prev = user32.GetWindow(cover, GW_HWNDPREV)
+        user32.SetWindowPos(self.hwnd, prev if prev else -1, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
     # -------------------------------------------------------------- 字体
     def _resolve_font(self) -> str:
