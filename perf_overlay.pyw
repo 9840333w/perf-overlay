@@ -891,7 +891,8 @@ class Overlay:
         st = self.hub.status
         sig = (bool(st.get("lhm")), st.get("thermal_channel"), bool(st.get("lhm_stalled")),
                tuple(st.get("stale_keys") or ()), bool(st.get("probing")),
-               bool(st.get("cpu_temp_from")), tuple(sorted((st.get("lhm_hw") or {}).items())))
+               bool(st.get("cpu_temp_from")), tuple(sorted((st.get("lhm_hw") or {}).items())),
+               bool(st.get("pawnio")), tuple(sorted((st.get("invalid_keys") or {}).items())))
         if sig == getattr(self, "_health_sig", None):
             return
         if sig[4]:
@@ -902,13 +903,22 @@ class Overlay:
             return          # 限流期间不消费 sig：等窗口过去再补上这一行，否则信息量最少的开头会被吞掉
         self._health_sig = sig
         self._health_at = now
-        self._health_at = now
-        log("数据源：驱动=%s 热区=%s CPU温度=%s 显卡=%s 驱动刷新超时=%s 读数冻结=%s 各硬件=%s"
-            % (st.get("lhm") if st.get("lhm") else st.get("lhm_error"),
+        if not getattr(self, "_sensor_logged", False):
+            self._sensor_logged = True
+            inv = st.get("lhm_sensors") or {}
+            if inv.get("cpu") or inv.get("gpu"):
+                log("温度传感器：CPU=%s  GPU=%s"
+                    % ("、".join(inv.get("cpu") or ["无"]), "、".join(inv.get("gpu") or ["无"])))
+        lhm = ("%s 已加载" % st.get("lhm_version")) if st.get("lhm") and st.get("lhm_version") else None
+        if lhm is None:
+            lhm = "已加载" if st.get("lhm") else (st.get("lhm_error") or "不可用")
+        log("数据源：LHM=%s PawnIO=%s 热区=%s CPU温度=%s 显卡=%s 驱动刷新超时=%s 无效读数=%s 读数冻结=%s 各硬件=%s"
+            % (lhm,
+               "已安装" if st.get("pawnio") else "未安装",
                st.get("thermal_channel") or st.get("thermal_error") or "无",
                st.get("cpu_temp_from") or "无",
                st.get("gpu_name") or "无",
-               sig[2], list(sig[3]) or "无",
+               sig[2], dict(sig[8]) or "无", list(sig[3]) or "无",
                dict(sig[6]) or "无"))
 
     def _value_color(self, metric: Metric, vals: dict, missing: bool) -> str:
@@ -1037,7 +1047,8 @@ class Overlay:
         ttk.Label(src, foreground="#555", justify="left", text=(
             "自动：优先使用 LibreHardwareMonitor 的驱动读数；不可用时改用\n"
             "ACPI 热区温度。热区走系统性能计数器，普通权限也能读；\n"
-            "驱动读数需要管理员权限。取不到时显示 --，不会重复上次的值。")
+            "AMD 平台的驱动读数还需要安装 PawnIO 2.2 或更高版本。\n"
+            "取不到时显示 --，不会重复上次的值。")
             ).pack(anchor="w", padx=8, pady=(0, 6))
 
     def _build_look_tab(self, parent) -> None:
@@ -1134,7 +1145,7 @@ class Overlay:
         head.pack(fill="x")
         row = ttk.Frame(head)
         row.pack(fill="x", padx=8, pady=6)
-        ttk.Button(row, text="进入进入移动模式（临时显示底板，便于拖动）",
+        ttk.Button(row, text="进入移动模式（临时显示底板，便于拖动）",
                    command=self.toggle_move_mode).pack(side="left")
         ttk.Label(head, foreground="#555", justify="left", text=(
             "说明：背景透明时，只有绘制了内容的像素接收鼠标事件，空白处会穿透到下层窗口。\n"
@@ -1469,40 +1480,71 @@ class Overlay:
         st = self.hub.status
         lines = []
         lines.append(f"权限：{'管理员' if st.get('admin') else '普通用户（驱动读数不可用，CPU 温度改用热区计数器）'}")
+        lines.append("PawnIO：" + ("已安装" if st.get("pawnio") else
+                                  "未安装（仅 AMD 平台的驱动级 CPU 温度需要；Intel 平台通常不受影响）"))
+        version = st.get("lhm_version")
+        lhm_label = f"LibreHardwareMonitor {version}" if version else "LibreHardwareMonitor"
         if st.get("probing"):
             lines.append("温度/占用：正在初始化硬件驱动，部分机器需要十几秒，这期间各项显示 --")
         elif st.get("lhm"):
             hw = st.get("lhm_hw") or {}
             detail = "；".join(f"{k} {v}" for k, v in hw.items())
             if st.get("lhm_stalled"):
-                lines.append("温度/占用：LibreHardwareMonitor 采集无响应，本轮已跳过（不影响其他项目）"
+                lines.append(f"温度/占用：{lhm_label} 采集无响应，本轮已跳过（不影响其他项目）"
                              + (f"；{detail}" if detail else ""))
             else:
-                lines.append(f"温度/占用：LibreHardwareMonitor 已加载，显卡 {st.get('gpu_name') or '未知'}"
+                lines.append(f"温度/占用：{lhm_label} 已加载，显卡 {st.get('gpu_name') or '未知'}"
                              + (f"；{detail}" if detail else ""))
         else:
             lines.append(f"温度/占用：LibreHardwareMonitor 不可用（{st.get('lhm_error')}）"
                          + ("，GPU 已改用 nvidia-smi" if st.get("nvsmi") else "")
                          + (f"（{st.get('nvsmi_error')}）" if st.get("nvsmi_error") else ""))
         from_ = st.get("cpu_temp_from")
+        raw = (st.get("invalid_keys") or {}).get("cpu_temp")
         if st.get("probing"):
             lines.append("CPU温度：探测中……")
         elif from_ == "lhm":
             lines.append("CPU温度：来自 LibreHardwareMonitor 驱动读数。")
         elif st.get("thermal"):
             note = f"；最近一次读取失败：{st.get('thermal_error')}" if st.get("thermal_error") else ""
+            if raw is not None:
+                note += f"；LHM 返回的 {raw}℃ 无效，已自动改用热区"
             lines.append(f"CPU温度：来自 ACPI 热区（通道 {st.get('thermal_channel')}，"
                          f"实例 {st.get('thermal_zone')}）{note}")
+        elif raw is not None:
+            if not st.get("pawnio"):
+                lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。AMD 平台的驱动级"
+                             " CPU 温度需要 PawnIO 2.2 或更高版本，安装后重启本程序。"
+                             "下载：https://github.com/namazso/PawnIO.Setup/releases")
+            elif not st.get("admin"):
+                lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。"
+                             "驱动读数需要管理员权限，请用「启动(管理员).bat」重新打开。")
+            else:
+                lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效），"
+                             "驱动未就绪或传感器没有有效读数。")
+        elif not st.get("pawnio") and st.get("lhm"):
+            lines.append("CPU温度：无有效读数。系统未检测到 PawnIO 驱动；AMD 平台需要安装"
+                         " PawnIO 2.2+ 后重启本程序。下载："
+                         "https://github.com/namazso/PawnIO.Setup/releases")
         elif not st.get("admin"):
             lines.append("CPU温度：无可用来源。驱动读数需要管理员权限，"
                          "请关掉本程序后双击「启动(管理员).bat」。")
         else:
             lines.append("CPU温度：两个数据源均无返回值（"
                          f"LHM={st.get('lhm_error')}，热区={st.get('thermal_error')}）")
+        sensors = st.get("lhm_sensors") or {}
+        parts = []
+        if sensors.get("cpu"):
+            parts.append("CPU " + "、".join(sensors["cpu"]))
+        if sensors.get("gpu"):
+            parts.append("GPU " + "、".join(sensors["gpu"]))
+        if parts:
+            lines.append("温度传感器：" + "；".join(parts))
         stale = st.get("stale_keys") or []
         if stale:
             names = "、".join(METRIC_BY_KEY[k].name for k in stale if k in METRIC_BY_KEY)
-            lines.append(f"读数冻结的项目：{names} —— 真实传感器在空闲时也会抖动，连续 90 秒一个数不变说明数据源没有刷新，已按无数据处理显示 --")
+            lines.append(f"读数冻结的项目：{names} —— 真实传感器空闲时也会抖动；ACPI 热区连续 90 秒、"
+                         "驱动传感器连续 5 分钟一个数不变，说明数据源没有刷新，已按无数据处理显示 --")
         fstat = self.fpsmon.status
         if not self.cfg["enabled"].get("fps"):
             lines.append("帧率：已关闭（勾选后才会启动 presentmon.exe 子进程）")

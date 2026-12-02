@@ -18,8 +18,8 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 | 版本 | 获取方式 | 说明 |
 |---|---|---|
-| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.5.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 14.8 MB，解压后约 36 MB） |
-| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.5.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
+| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.7.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
+| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.7.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
 
 两个版本功能一致，配置互相独立，各自在自己的目录下生成 `config.json`。
 
@@ -97,7 +97,7 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 |---|---|---|
 | CPU 占用率、内存 | psutil（系统接口） | 不需要 |
 | GPU 温度、占用率、显存、功耗 | LibreHardwareMonitorLib，进程内调用厂商驱动接口 | 不需要 |
-| CPU 温度 | LibreHardwareMonitorLib 驱动读数；不可用时改用 ACPI 热区温度（系统性能计数器） | 驱动读数需要管理员，热区不需要 |
+| CPU 温度 | LibreHardwareMonitorLib 驱动读数；不可用时改用 ACPI 热区温度（系统性能计数器） | 驱动读数需要管理员；AMD 平台还需要 PawnIO 2.2+，热区不需要 |
 | 帧率 | Intel PresentMon 子进程，按 ETW 逐帧统计呈现事件 | 不需要 |
 
 帧率按目标进程的实际呈现次数计算，窗口、无边框窗口与独占全屏都能统计；默认跟随前台窗口进程，
@@ -105,8 +105,13 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 
 热区读数优先走系统性能计数器（win32pdh），普通权限即可读取，也不依赖 WMI 服务；个别系统没有该计数器时自动回退到 WMI 的 `MSAcpi_ThermalZoneTemperature`（需要管理员权限）。
 部分平台在 Windows 11 下无法加载 ring0 硬件监测驱动，此时 CPU 温度自动改用热区数值。
+AMD 平台（Ryzen 等）的驱动级 CPU 温度依赖 PawnIO 内核驱动：内置的 LibreHardwareMonitor 0.9.6
+在未安装 PawnIO 时会返回恒定的 0℃，程序会立即判定为无效并在状态页写明原因，不会把它当成真实温度。
+PawnIO 是独立组件，本程序不会自动安装或注册服务；需要驱动级读数的 AMD 用户可从
+https://github.com/namazso/PawnIO.Setup/releases 安装 2.2 或更高版本后重启程序。
 热区温度与 CPU 封装温度不完全等价，通常略低且变化更平缓，适合作为趋势参考。
-任何一次读取失败都会立即显示 `--`，不会继续显示上一次的历史数值；温度读数连续 90 秒不变同样按无数据处理。
+任何一次读取失败、或读到 0℃ / 超范围值都会立即显示 `--`，不会继续显示上一次的历史数值；
+ACPI 热区连续 90 秒、LHM / nvidia-smi 传感器连续 5 分钟一个数不变，同样按无数据处理。
 可在设置 → 显示项 → 「CPU 温度来源」中强制指定驱动 / 热区 / 关闭。
 
 ### 不同机器的取数差异
@@ -114,7 +119,7 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 | 机器类型 | CPU 温度 | GPU 温度 / 占用 |
 |---|---|---|
 | Intel + NVIDIA | 驱动读数（管理员）或 ACPI 热区计数器 | LibreHardwareMonitor，取不到时自动改用 `nvidia-smi` |
-| AMD + AMD | `Core (Tctl/Tdie)` / `CPU (Proximity)` 等命名都能识别 | 走 LibreHardwareMonitor（AMD 无 nvidia-smi） |
+| AMD + AMD | 能识别 `Core (Tctl/Tdie)` / `CPU (Proximity)` 等命名；驱动级读数需要 PawnIO 2.2+，未安装时改用热区 | 走 LibreHardwareMonitor（AMD 无 nvidia-smi） |
 | 只有核显 | 同上 | 占用率取 `D3D 3D`，显存取 `D3D Dedicated Memory`；核显普遍没有温度传感器，该项显示 `--` 属正常 |
 | 混合显卡笔记本 | 同上 | 独显空闲休眠时自动改用核显的读数，状态页会写明当前用的是哪块卡 |
 | 台式机 / 服务器 | 双路机器只用第一颗 CPU | 与桌面独显相同 |
@@ -127,7 +132,8 @@ CPU 占用率与内存，其余各项先显示 `--`，探测完成后自动出�
 
 数据源的健壮性按下面三条保证：任何一路硬件调用都放在独立线程里，主循环只取上一次成功的结果，
 所以某一路变慢或挂住不会拖累其他项目；某一路本轮刷新失败就不读它的值（库内部有缓存，直接读会得到一个
-不再变化的历史数字）；温度类读数连续 90 秒一个数都不变，直接判定数据源冻结并显示 `--`，直到它重新变化才恢复。
+不再变化的历史数字）；温度类读数中，ACPI 热区连续 90 秒、LHM / nvidia-smi 传感器连续 5 分钟一个数都不变，
+判定数据源冻结并显示 `--`，直到它重新变化才恢复。0℃、负值、超过 125℃ 会在进入冻结计时前就直接判为无效读数。
 最后一条的依据是实测：本机空闲时（CPU 占用 2%–14%）ACPI 热区在 95 秒内变化了 81 次，最长一次连续相同只有 2 秒——
 真实传感器不管负载高低都在抖，所以「纹丝不动」本身就是故障，不需要拿负载当前提。
 占用率与 0 值功耗不参与该判定（空闲恒定 0% / 0W 是真实读数）。具体是哪一路出了问题，设置 → 状态 会写明每个硬件的采集状态。
@@ -148,8 +154,8 @@ CPU 占用率与内存，其余各项先显示 `--`，探测完成后自动出�
 | 非中文 / 非英文 Windows | 未实测；热区计数器名已按本地化识别，但部分语言的热区对象名可能仍无法识别 |
 | 多屏不同缩放 | 未实测，可能影响窗口定位的像素换算 |
 
-CPU 温度依赖 ACPI 热区；个别台式机 / 服务器不暴露热区、且未安装驱动时，CPU 温度只能显示 `--`
-（这是 Windows 本身的限制，程序不会为此补一个猜测值）。
+CPU 温度依赖驱动读数或 ACPI 热区。AMD 平台未安装 PawnIO、且机器不暴露热区时，CPU 温度只能显示 `--`
+（这是 Windows 与硬件驱动的限制，程序不会为此补一个猜测值；状态页会明确提示 PawnIO 未安装）。
 
 某台机器上某项长期显示 `--` 时，打开 设置 → 状态：它会逐条列出每个数据源（驱动、热区、nvidia-smi、
 各硬件）的探测结果，据此即可判断是「该机器不支持」还是「被安全软件拦截」。

@@ -39,7 +39,8 @@ CPU_ONLY_WITH_ADMIN = ("cpu_temp", "cpu_power", "cpu_clock")
 # 每条规则：(键, 类型, 别名(小写包含), 排除词)；aliases 为空表示必须精确命中 total 之类的名称。
 CPU_RULES = (
     ("cpu_temp", "Temperature",
-     ("cpu package", "core (tctl/tdie)", "core (tctl)", "core max", "cpu (proximity)",
+     ("cpu package", "core (tctl/tdie)", "cpu (tctl/tdie)", "core (tctl)",
+      "cpu (tctl)", "tctl/tdie", "tdie", "core max", "cpu (proximity)",
       "cpu proximity", "core (tcc)", "package", "proximity"),
      ("utilization", "load")),
     ("cpu_load", "Load", ("cpu total", "total cpu", "total"), ("core", "memory", "power")),
@@ -62,11 +63,62 @@ GPU_RULES = (
 TYPE_FALLBACK = ("cpu_temp", "gpu_temp", "gpu_load", "gpu_power")
 
 # 只有温度参与冻结判定：实测空闲时 ACPI 热区 95 秒内变化 81 次、最长连续相同仅 2 秒，
-# 所以温度连续不变到 FREEZE_LIMIT 就是数据源没刷新，与负载高低无关。
+# 所以温度连续不变到阈值就是数据源没刷新，与负载高低无关。
 # 占用率、功耗、频率不参与——它们本来就能合法地长时间恒定（空闲 0%、0W、稳定睿频）。
 TEMP_KEYS = ("cpu_temp", "gpu_temp")
-FREEZE_LIMIT = 90.0                 # 秒：温度连续不变多久算冻结（给慢速 BIOS 留余量）
+FREEZE_LIMIT = 90.0                 # 秒：ACPI 热区连续不变多久算冻结（给慢速 BIOS 留余量）
+FREEZE_LIMIT_SENSOR = 300.0         # 秒：LHM / nvidia-smi 传感器空闲时可能长时间稳定，给到 5 分钟
 FREEZE_MIN_SAMPLES = 20             # 同时至少采到这么多次，避免开机头几秒误判
+
+# 0℃、负值、超过 125℃ 都不是真实温度，而是传感器没有有效读数（常见于 AMD 平台
+# 未安装 PawnIO 驱动时 LHM 返回的 0）。这类值必须在源头就丢弃，不能进入冻结计时。
+TEMP_MIN_VALID = 5.0
+TEMP_MAX_VALID = 125.0
+
+
+def temp_is_valid(value) -> bool:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+    return TEMP_MIN_VALID <= value <= TEMP_MAX_VALID
+
+
+def pawnio_installed() -> bool:
+    """检测 PawnIO 内核驱动是否存在。
+
+    LibreHardwareMonitor 0.9.5 起把 ring0 后端换成了 PawnIO，未安装时 AMD CPU 的
+    温度传感器仍然存在，但读数恒为 0。这里只做检测，不安装、不修改系统。
+    """
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Services\PawnIO"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key):
+            return True
+    except OSError:
+        pass
+    except Exception:
+        pass
+    roots = (os.environ.get("ProgramFiles", r"C:\Program Files"),
+             os.environ.get("ProgramW6432", r"C:\Program Files"))
+    for root in {r for r in roots if r}:
+        if os.path.exists(os.path.join(root, "PawnIO", "PawnIO.sys")):
+            return True
+    return False
+
+
+def _file_version(path: str) -> str | None:
+    """读 DLL 的文件版本，用于状态页显示当前内置的 LHM 版本。"""
+    try:
+        import win32api
+        info = win32api.GetFileVersionInfo(path, "\\")
+        ms = int(info.get("FileVersionMS") or 0)
+        ls = int(info.get("FileVersionLS") or 0)
+        if not ms:
+            return None
+        return "%d.%d.%d" % (ms >> 16, ms & 0xFFFF, ls >> 16)
+    except Exception:
+        return None
 
 
 def is_admin() -> bool:
@@ -112,6 +164,10 @@ class LhmSource:
         self.gpu_name: str | None = None
         self.hw_status: dict[str, str] = {}
         self.stalled = False
+        self.pawnio = pawnio_installed()
+        self.version = _file_version(os.path.join(VENDOR_DIR, "LibreHardwareMonitorLib.dll"))
+        self.invalid_temps: dict[str, float] = {}      # 温度传感器返回的无效原始值（如 0.0）
+        self.sensor_inventory: dict[str, list[str]] = {"cpu": [], "gpu": []}
         self._computer = None
         self._update_targets: list = []
         self._sensors: list[tuple[str, object, int, int]] = []   # (key, sensor, 目标序号, 厂商优先级)
@@ -167,6 +223,10 @@ class LhmSource:
             return False
 
         if not self._select(computer.Hardware):
+            try:
+                computer.Close()             # 没有可用传感器也要卸载驱动，不能留在进程里
+            except Exception:
+                pass
             return False
 
         self._computer = computer
@@ -216,10 +276,12 @@ class LhmSource:
 
         self._sensors, self._clocks, self._update_targets = [], [], []
         self._gpu_of = {}                                  # 显卡优先级 -> 显卡名
+        self.sensor_inventory = {"cpu": [], "gpu": []}
         for prio, cpu in enumerate(cpus[:2]):              # 双路机器也只用前两颗
             idx = len(self._update_targets)
             self._update_targets.append(cpu)
             self._sensors += self._pick(cpu, idx, prio, CPU_RULES)
+            self.sensor_inventory["cpu"] += self._temp_names(cpu)
             for s in self._list(cpu):
                 if _enum_name(s, "SensorType") == "Clock" and "bus" not in str(s.Name).lower():
                     self._clocks.append((s, idx, prio))
@@ -229,6 +291,7 @@ class LhmSource:
             self._update_targets.append(gpu)
             self._gpu_of[prio] = self._gpu_label(gpu)
             self._sensors += self._pick(gpu, idx, prio, GPU_RULES)
+            self.sensor_inventory["gpu"] += self._temp_names(gpu)
         if self._gpu_of.get(0):
             self.gpu_name = self._gpu_of[0]
 
@@ -243,6 +306,18 @@ class LhmSource:
             return str(hw.Name).strip()[:32]
         except Exception:
             return ""
+
+    @classmethod
+    def _temp_names(cls, hw) -> list[str]:
+        """列出该硬件的温度传感器名，写进日志方便远程判断「传感器在但值为 0」。"""
+        names: list[str] = []
+        for s in cls._list(hw):
+            if _enum_name(s, "SensorType") != "Temperature":
+                continue
+            name = str(s.Name).strip()
+            if name and name not in names:
+                names.append(name)
+        return names[:12]
 
     def _pick(self, hw, idx: int, prio: int, rules) -> list:
         """按「类型 + 名称包含关键字」挑传感器，同一键只取第一个命中的别名。"""
@@ -289,6 +364,7 @@ class LhmSource:
         self._computer = None
         self.available = False
         self.stalled = False
+        self.invalid_temps = {}
         self._sensors, self._clocks, self._update_targets = [], [], []
         with self._lock:
             self._values = {}
@@ -310,6 +386,9 @@ class LhmSource:
 
     def _collect(self) -> None:
         try:
+            invalid_temps: dict[str, float] = {}
+            invalid_idx: set[int] = set()
+            produced: dict[int, bool] = {}
             ok: dict[int, bool] = {}
             for i, hw in enumerate(self._update_targets):
                 try:
@@ -330,9 +409,19 @@ class LhmSource:
                     value = float(value)
                 except Exception:
                     continue
+                # 0℃ / 负值 / 超范围不是真实温度，直接判为无读数，不进入冻结计时。
+                # 典型场景：AMD 平台未安装 PawnIO 时 LHM 的 CPU 温度恒为 0。
+                if key in TEMP_KEYS and not temp_is_valid(value):
+                    invalid_temps.setdefault(key, round(value, 1))
+                    invalid_idx.add(idx)
+                    continue
+                produced[idx] = True
                 cur = best.get(key)
                 if cur is None or prio < cur[0]:
                     best[key] = (prio, value)
+            for key in list(invalid_temps):
+                if key in best:                  # 同一项还有别的传感器给出有效值
+                    invalid_temps.pop(key, None)
             win_gpu = None
             for key in ("gpu_temp", "gpu_load", "gpu_power", "gpu_mem_used"):
                 if key in best:
@@ -352,6 +441,7 @@ class LhmSource:
                     v = s.Value
                     if v is not None:
                         v = float(v)
+                        produced[idx] = True
                         if best_clock is None or v > best_clock:
                             best_clock = v
                 except Exception:
@@ -363,14 +453,24 @@ class LhmSource:
                 self._last_ok = time.perf_counter()
                 self.stalled = False
                 for i in range(len(self._update_targets)):
-                    if ok.get(i):
-                        self.hw_status[self._hw_label(i)] = "正常"
+                    if not ok.get(i):
+                        continue
+                    label = self._hw_label(i)
+                    if i in invalid_idx:
+                        self.hw_status[label] = "温度无有效读数"
+                    elif produced.get(i):
+                        self.hw_status[label] = "正常"
+                    else:
+                        self.hw_status[label] = "无有效读数"
             else:
                 found = {}      # 全部失败：清空，让界面显示 --，不挂历史值
+                invalid_temps = {}
+            self.invalid_temps = invalid_temps
             with self._lock:
                 self._values = found
         except Exception as exc:
             self.error = f"采集异常: {type(exc).__name__}: {exc}"
+            self.invalid_temps = {}
             with self._lock:
                 self._values = {}
         finally:
@@ -759,7 +859,8 @@ class SensorHub:
             "lhm_stalled": False, "nvsmi": False, "nvsmi_error": None,
             "thermal": False, "thermal_channel": None, "thermal_zone": None,
             "thermal_error": None, "cpu_temp_from": None, "stale_keys": [],
-            "probing": True,
+            "probing": True, "pawnio": self.lhm.pawnio, "lhm_version": self.lhm.version,
+            "lhm_sensors": {}, "invalid_keys": {},
         }
         try:
             import psutil  # noqa: F401
@@ -791,8 +892,11 @@ class SensorHub:
             if self.lhm.open():
                 self.status["lhm"] = True
                 self.status["gpu_name"] = self.lhm.gpu_name
+                self.status["lhm_sensors"] = dict(self.lhm.sensor_inventory)
             else:
                 self.status["lhm_error"] = self.lhm.error
+            self.status["pawnio"] = self.lhm.pawnio
+            self.status["lhm_version"] = self.lhm.version
 
             # CPU 温度：优先使用驱动读数，不可用时改用 ACPI 热区
             if self.cpu_temp_source in ("auto", "acpi"):
@@ -855,9 +959,11 @@ class SensorHub:
     def _sample_once(self) -> dict[str, object]:
         out: dict[str, object] = {}
         lhm_cpu_temp = None
+        invalid_keys: dict[str, float] = {}
         if self.lhm.available:
             self.lhm.update()                          # 非阻塞，慢调用不会拖住这一轮
             vals = self.lhm.snapshot()
+            invalid_keys.update(getattr(self.lhm, "invalid_temps", {}))
             if not self.admin:
                 for k in CPU_ONLY_WITH_ADMIN:
                     vals.pop(k, None)      # 非管理员下这些传感器返回空值或不可信的 0
@@ -905,12 +1011,21 @@ class SensorHub:
             except Exception:
                 pass
 
+        # 热区 / nvidia-smi 的异常温度同样丢弃，避免 0℃ 被当成真实读数
+        for key in TEMP_KEYS:
+            value = out.get(key)
+            if value is not None and not temp_is_valid(value):
+                invalid_keys[key] = round(float(value), 1)
+                out.pop(key, None)
+
         self._drop_static(out)
 
         if self.cpu_temp_source == "off":
             for k in ("cpu_temp", "cpu_temp_max", "cpu_temp_avg", "cpu_temp_hotspot"):
                 out.pop(k, None)
+            invalid_keys.pop("cpu_temp", None)
             self.status["cpu_temp_from"] = "off"
+        self.status["invalid_keys"] = invalid_keys
         return out
 
     def _drop_static(self, out: dict[str, object]) -> None:
@@ -922,19 +1037,24 @@ class SensorHub:
         """
         now = time.perf_counter()
         stale = set(self.status.get("stale_keys") or [])
+        cpu_from = str(self.status.get("cpu_temp_from") or "")
+        acpi_cpu = cpu_from.startswith(("pdh", "wmi"))
         for key in TEMP_KEYS:
             value = out.get(key)
             if not isinstance(value, (int, float)):
                 self._watch.pop(key, None)
                 stale.discard(key)
                 continue
+            # ACPI 热区在空闲时也在抖，90 秒不变即可判冻结；LHM / nvidia-smi 的
+            # 传感器（尤其独显空闲）可能长时间稳定，阈值放宽到 5 分钟，避免误判。
+            limit = FREEZE_LIMIT if (key == "cpu_temp" and acpi_cpu) else FREEZE_LIMIT_SENSOR
             watch = self._watch.get(key)
             if watch is None or abs(float(value) - watch[1]) > 1e-6:
                 self._watch[key] = [now, float(value), 1]
                 stale.discard(key)              # 值动了：数据源在刷新
                 continue
             watch[2] += 1
-            if watch[2] >= FREEZE_MIN_SAMPLES and now - watch[0] >= FREEZE_LIMIT:
+            if watch[2] >= FREEZE_MIN_SAMPLES and now - watch[0] >= limit:
                 stale.add(key)
         for key in stale:
             out.pop(key, None)
