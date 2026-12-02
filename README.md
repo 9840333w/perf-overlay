@@ -5,7 +5,7 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 面向游戏的实时性能叠加层：背景全透明，字号可以很小，按住文字即可拖动定位，显示哪几项自己勾选，
 标签与数值分色显示（例如「CPU温度：`80℃`」两段颜色不同）。
 
-窗口无底板、不抢焦点、支持鼠标点击穿透，不会遮挡操作。程序不联网、不设置开机自启；
+窗口无底板、不抢焦点、支持鼠标点击穿透，不会遮挡操作。程序不联网、默认不开启开机自启（可在设置中开启）；
 系统缺少 PawnIO 内核驱动时会提示是否安装随包附带的官方安装器（可选，后台进行），
 其余不写注册表、不安装服务。退出后温度采集与帧率子进程立即全部释放，删除目录即为彻底卸载
 （已安装的 PawnIO 可在「应用和功能」中单独卸载）。
@@ -20,8 +20,8 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 | 版本 | 获取方式 | 说明 |
 |---|---|---|
-| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.8.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
-| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.8.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
+| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.9.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
+| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.9.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
 
 两个版本功能一致，配置互相独立，各自在自己的目录下生成 `config.json`。
 
@@ -57,6 +57,7 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 | 横排项目间距 | 设置 → 外观 → 横排项间距 |
 | 显示 / 隐藏 | `Ctrl+Alt+H`；或托盘图标双击 |
 | 鼠标点击穿透 | 设置 → 位置与热键；或 `Ctrl+Alt+SHIFT+P` |
+| 开机自启 | 设置 → 位置与热键 → 开机启动（默认关闭） |
 | 退出 | 设置面板右下角「退出程序」；或托盘右键 → 退出 |
 
 背景全透明用的是抠色（color key），Windows 只把绘制了内容的像素交给鼠标，空白处会穿透到下层窗口，
@@ -182,7 +183,8 @@ CPU 温度依赖驱动读数或 ACPI 热区。AMD 平台 PawnIO 安装失败、�
 2. **安全软件**：这是帧率项最常见的失败原因。硬件监测库加载、ETW 逐帧统计子进程、透明置顶窗口、全局热键
    这几个特征组合容易被误报，建议把整个目录加入白名单。帧率长期显示 `--` 时，先到安全软件的隔离区与拦截日志里
    确认 `vendor\presentmon\presentmon.exe` 有没有被处理掉，设置 → 状态 也会写明是启动失败还是目标未识别。
-   程序本身不联网、不写注册表、不设自启；唯一会安装的系统组件是随包的 PawnIO 驱动。
+   程序本身不联网；开机自启默认关闭，只有手动开启时才会写入当前用户启动项或计划任务。
+   唯一会安装的系统组件是随包的 PawnIO 驱动。
 3. **反作弊**：带内核级反作弊的游戏对叠加层与 ETW 会话较敏感，建议先在游戏外运行一段时间确认无误，
    再决定是否在游戏内使用。
 

@@ -24,6 +24,7 @@ from tkinter import colorchooser, font as tkfont, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import autostart                                   # noqa: E402
 from fpsmon import FpsMonitor                     # noqa: E402
 from sensors import (PAWNIO_SETUP, PAWNIO_VERSION, SensorHub, cpu_name,  # noqa: E402
                      install_pawnio, is_admin, pawnio_install_needed)
@@ -1407,6 +1408,26 @@ class Overlay:
                 self.save()
 
             ttk.Checkbutton(flags, text=label, variable=var, command=on_flag).pack(anchor="w")
+
+        boot = ttk.LabelFrame(parent, text="开机启动")
+        boot.pack(fill="x", pady=(10, 0))
+        boot_var = tk.BooleanVar(value=autostart.enabled())
+
+        def on_boot():
+            target = bool(boot_var.get())
+            ok, msg = autostart.set_enabled(target)
+            if not ok:
+                boot_var.set(not target)
+                messagebox.showwarning("开机启动", msg, parent=self.settings_win)
+                return
+            log("开机启动：" + ("已开启" if target else "已关闭"))
+
+        ttk.Checkbutton(boot, text="登录 Windows 后自动启动（默认关闭）",
+                        variable=boot_var, command=on_boot).pack(anchor="w", padx=8, pady=(4, 2))
+        ttk.Label(boot, foreground="#555", justify="left", text=(
+            "exe 版通过计划任务以管理员权限启动，不弹 UAC；脚本版以当前用户身份启动。\n"
+            "关闭时会把计划任务和当前用户启动项一起清理。")
+            ).pack(anchor="w", padx=8, pady=(0, 6))
 
     def _build_info_tab(self, parent) -> None:
         self.info = tk.Text(parent, height=16, wrap="word", bd=1, relief="solid",
