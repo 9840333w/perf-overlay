@@ -20,8 +20,8 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 | 版本 | 获取方式 | 说明 |
 |---|---|---|
-| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.9.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
-| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.9.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
+| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.10.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
+| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.10.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
 
 两个版本功能一致，配置互相独立，各自在自己的目录下生成 `config.json`。
 
@@ -36,7 +36,7 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要求已写入程序清单，每次启动都会请求管理员权限，
 目的是优先取得驱动级 CPU 温度；热区计数器本身不需要管理员权限，所以脚本版在普通权限下也能看到 CPU 温度。
 首次启动若缺少 PawnIO，会弹窗说明并询问是否安装；选择安装后后台进行，不阻塞悬浮窗，装完重启本程序生效。
-启动时也可以选择「不再提示」，之后可在 设置 → 显示项 → PawnIO 温度驱动 里手动安装。
+启动时也可以选择「不再提示」，之后可在 设置 → 状态 → PawnIO 温度驱动 里手动安装。
 
 首次运行如果没有看到悬浮窗，检查系统托盘（Windows 11 上可能被收进通知区域的折叠菜单）。
 
@@ -64,7 +64,8 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 所以直接拖动需要按住文字本身。需要精确摆位时用设置里的「移动模式」——整块临时变成深色底板，随便拖，
 再点一次存好位置回到全透明。位置每次都会写进 `config.json`。
 
-设置面板共五页：显示项、外观、帧率与采样、位置与热键、状态。详细参数见 [使用说明.md](使用说明.md)。
+设置面板共五页：显示项、外观、帧率与采样、位置与热键、状态。窗口可以拖动边缘调整大小，
+内容超出时标签页内可用滚轮滚动；显示项按两列排列。详细参数见 [使用说明.md](使用说明.md)。
 
 文字描边默认开启，即在笔画外垫 1px 暗边，亮画面上更清晰；如果觉得大字号下笔画显脏，可以在 设置 → 外观 → 颜色 里取消勾选「文字描边」，关掉后阴影颜色一并停用。
 

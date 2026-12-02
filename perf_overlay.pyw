@@ -1081,7 +1081,7 @@ class Overlay:
             self.save(immediate=True)
             self._pawnio_notify(
                 "PawnIO 安装失败",
-                f"返回码 {code}。可在 设置 → 显示项 手动重试，或继续使用热区温度。")
+                f"返回码 {code}。可在 设置 → 状态 手动重试，或继续使用热区温度。")
         self._refresh_pawnio_status()
 
     def _pawnio_notify(self, title: str, message: str) -> None:
@@ -1119,27 +1119,27 @@ class Overlay:
         win.title("性能悬浮窗 · 设置")
         win.configure(padx=8, pady=6)
         win.attributes("-topmost", True)
-        win.resizable(False, False)
+        win.resizable(True, True)
+        win.minsize(660, 480)
+        self._scroll_targets: list[tuple[ttk.Frame, tk.Canvas]] = []
 
+        bottom = ttk.Frame(win)
+        bottom.pack(side="bottom", fill="x", pady=(6, 0))
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True)
-        tab_items = ttk.Frame(nb, padding=10)
-        tab_look = ttk.Frame(nb, padding=10)
-        tab_fps = ttk.Frame(nb, padding=10)
-        tab_pos = ttk.Frame(nb, padding=10)
-        tab_info = ttk.Frame(nb, padding=10)
-        for tab, label in ((tab_items, "显示项"), (tab_look, "外观"), (tab_fps, "帧率与采样"),
-                           (tab_pos, "位置与热键"), (tab_info, "状态")):
-            nb.add(tab, text=label)
+        tab_items = self._scroll_tab(nb, "显示项")
+        tab_look = self._scroll_tab(nb, "外观")
+        tab_fps = self._scroll_tab(nb, "帧率与采样")
+        tab_pos = self._scroll_tab(nb, "位置与热键")
+        tab_info = self._scroll_tab(nb, "状态")
 
         self._build_items_tab(tab_items)
         self._build_look_tab(tab_look)
         self._build_fps_tab(tab_fps)
         self._build_pos_tab(tab_pos)
         self._build_info_tab(tab_info)
+        self._bind_scroll_wheels()
 
-        bottom = ttk.Frame(win)
-        bottom.pack(fill="x", pady=(6, 0))
         ttk.Button(bottom, text="恢复默认", command=self._reset_all).pack(side="left")
         ttk.Button(bottom, text="打开所在文件夹", command=self._open_dir).pack(side="left", padx=6)
         ttk.Button(bottom, text="退出程序", command=self.quit).pack(side="right")
@@ -1148,7 +1148,53 @@ class Overlay:
         self._sync_vars()
         win.after(1200, lambda: self._update_status(win))
 
+        screen_w, screen_h = win.winfo_screenwidth(), win.winfo_screenheight()
+        width = min(780, max(660, screen_w - 160))
+        limit_h = min(680, screen_h - 140)
+        win.geometry("%dx%d+%d+%d" % (width, limit_h,
+                                      (screen_w - width) // 2, (screen_h - limit_h) // 2))
+        win.update_idletasks()          # 先按最终宽度排版，再量内容高度
+        content_h = max((inner.winfo_reqheight() for inner, _ in self._scroll_targets),
+                        default=480)
+        height = min(max(content_h + 96, 520), limit_h)
+        win.geometry("%dx%d+%d+%d" % (width, height,
+                                      (screen_w - width) // 2, (screen_h - height) // 2))
+
     # ---- 各标签页 ----
+    def _scroll_tab(self, nb, label: str) -> ttk.Frame:
+        """给标签页套一个纵向滚动容器，窗口调小时内容不会挤成一团。"""
+        outer = ttk.Frame(nb)
+        bg = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        canvas = tk.Canvas(outer, highlightthickness=0, bd=0, bg=bg)
+        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=10)
+        item = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+        self._scroll_targets.append((inner, canvas))
+        nb.add(outer, text=label)
+        return inner
+
+    def _bind_scroll_wheels(self) -> None:
+        """把滚轮绑到每个子控件上，鼠标停在选项上也能滚动页面。"""
+
+        def bind_tree(widget, handler) -> None:
+            if isinstance(widget, (tk.Text, ttk.Spinbox)):
+                return
+            widget.bind("<MouseWheel>", handler, add="+")
+            for child in widget.winfo_children():
+                bind_tree(child, handler)
+
+        for inner, canvas in self._scroll_targets:
+            def wheel(event, c=canvas, f=inner):
+                if f.winfo_reqheight() > c.winfo_height():
+                    c.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+            bind_tree(inner, wheel)
+
     def _build_items_tab(self, parent) -> None:
         head = ttk.Frame(parent)
         head.pack(fill="x")
@@ -1156,17 +1202,20 @@ class Overlay:
                   foreground="#555").pack(side="left")
         box = ttk.Frame(parent)
         box.pack(fill="x", pady=(8, 0))
-        for m in METRICS:
-            row = ttk.Frame(box)
-            row.pack(fill="x", pady=2)
+        box.columnconfigure(0, weight=1, minsize=290)
+        box.columnconfigure(1, weight=1, minsize=290)
+        for index, m in enumerate(METRICS):
+            cell = ttk.Frame(box)
+            cell.grid(row=index // 2, column=index % 2, sticky="w",
+                      padx=(0, 10), pady=2)
             en_var = self._bool_var(m.key, "enabled")
-            ttk.Checkbutton(row, text=f"{m.name}    （紧凑模式显示为 {m.short}）",
-                            variable=en_var,
+            label = m.name if m.name == m.short else f"{m.name}  {m.short}"
+            ttk.Checkbutton(cell, text=label, variable=en_var,
                             command=lambda k=m.key, v=en_var: self._set_enabled(k, v.get())
                             ).pack(side="left")
-            sw = tk.Label(row, width=6, height=1, relief="solid", bd=1,
+            sw = tk.Label(cell, width=5, height=1, relief="solid", bd=1,
                           bg=self.cfg["colors"][m.key], cursor="hand2")
-            sw.pack(side="right")
+            sw.pack(side="left", padx=(8, 0))
             sw.bind("<Button-1>", lambda _e, k=m.key, w=sw: self._pick_color(k, w))
 
         extra = ttk.LabelFrame(parent, text="可读性")
@@ -1221,22 +1270,6 @@ class Overlay:
             "ACPI 热区温度。热区走系统性能计数器，普通权限也能读；\n"
             "AMD 平台的驱动读数还需要 PawnIO 2.2+，可在下方按需安装。\n"
             "取不到时显示 --，不会重复上次的值。")
-            ).pack(anchor="w", padx=8, pady=(0, 6))
-
-        pw = ttk.LabelFrame(parent, text="PawnIO 温度驱动（可选）")
-        pw.pack(fill="x", pady=(10, 0))
-        self._pawnio_status_label = ttk.Label(
-            pw, text=self._pawnio_status_text(), foreground="#555",
-            justify="left", wraplength=560)
-        self._pawnio_status_label.pack(anchor="w", padx=8, pady=(4, 2))
-        ttk.Button(pw, text="立即安装 / 更新",
-                   command=lambda: self._pawnio_install()).pack(anchor="w", padx=8, pady=(0, 2))
-        self._radio(pw, "启动时", [("提示我安装", "ask"), ("自动安装", "auto"),
-                                   ("不处理", "off")], "pawnio_auto_install")
-        ttk.Label(pw, foreground="#555", justify="left", text=(
-            "安装的是官方签名的 PawnIO 2.2.0 内核驱动，随包附带，过程在后台进行。\n"
-            "安装后重启程序生效；不安装时 CPU 温度继续使用 ACPI 热区。\n"
-            "安装失败的版本不会每次启动反复重试，可点上面按钮手动重装。")
             ).pack(anchor="w", padx=8, pady=(0, 6))
 
     def _build_look_tab(self, parent) -> None:
@@ -1440,6 +1473,22 @@ class Overlay:
         ttk.Button(row, text="打开运行日志", command=self._open_log).pack(side="left")
         ttk.Button(row, text="重新检测一次", command=lambda: self._update_status(None)
                    ).pack(side="left", padx=6)
+
+        pw = ttk.LabelFrame(parent, text="PawnIO 温度驱动（可选）")
+        pw.pack(fill="x", pady=(10, 0))
+        self._pawnio_status_label = ttk.Label(
+            pw, text=self._pawnio_status_text(), foreground="#555",
+            justify="left", wraplength=560)
+        self._pawnio_status_label.pack(anchor="w", padx=8, pady=(4, 2))
+        ttk.Button(pw, text="立即安装 / 更新",
+                   command=lambda: self._pawnio_install()).pack(anchor="w", padx=8, pady=(0, 2))
+        self._radio(pw, "启动时", [("提示我安装", "ask"), ("自动安装", "auto"),
+                                   ("不处理", "off")], "pawnio_auto_install")
+        ttk.Label(pw, foreground="#555", justify="left", text=(
+            "安装的是官方签名的 PawnIO 2.2.0 内核驱动，随包附带，过程在后台进行。\n"
+            "安装后重启程序生效；不安装时 CPU 温度继续使用 ACPI 热区。\n"
+            "安装失败的版本不会每次启动反复重试，可点上面按钮手动重装。")
+            ).pack(anchor="w", padx=8, pady=(0, 6))
 
     # ---- 小部件 helpers ----
     def _bool_var(self, key: str, store: str | None = None) -> tk.BooleanVar:
@@ -1721,7 +1770,7 @@ class Overlay:
         elif raw is not None:
             if not st.get("pawnio"):
                 lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。AMD 平台的驱动级"
-                             " CPU 温度需要 PawnIO 2.2 或更高版本；可在 设置 → 显示项 里安装"
+                             " CPU 温度需要 PawnIO 2.2 或更高版本；可在 设置 → 状态 里安装"
                              "（安装器随包附带），安装后重启本程序即可。")
             elif not st.get("admin"):
                 lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。"
@@ -1731,7 +1780,7 @@ class Overlay:
                              "驱动未就绪或传感器没有有效读数。")
         elif not st.get("pawnio") and st.get("lhm"):
             lines.append("CPU温度：无有效读数。系统未检测到 PawnIO 驱动；AMD 平台需要 PawnIO 2.2+，"
-                         "可在 设置 → 显示项 里按需安装，装好后重启本程序。")
+                         "可在 设置 → 状态 里按需安装，装好后重启本程序。")
         elif not st.get("admin"):
             lines.append("CPU温度：无可用来源。驱动读数需要管理员权限，"
                          "请关掉本程序后双击「启动(管理员).bat」。")
