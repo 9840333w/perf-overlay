@@ -25,7 +25,8 @@ from tkinter import colorchooser, font as tkfont, messagebox, ttk
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from fpsmon import FpsMonitor                     # noqa: E402
-from sensors import SensorHub, is_admin           # noqa: E402
+from sensors import (PAWNIO_SETUP, PAWNIO_VERSION, SensorHub,  # noqa: E402
+                     install_pawnio, is_admin, pawnio_install_needed)
 
 try:
     from tray import TrayIcon                      # noqa: E402
@@ -228,6 +229,7 @@ DEFAULT_CONFIG: dict = {
     "colors": {m.key: m.color for m in METRICS},
     "hotkeys": dict(HOTKEY_DEFAULTS),
     "warned": [],
+    "pawnio_setup": "",
 }
 
 def log(msg: str) -> None:
@@ -1047,7 +1049,7 @@ class Overlay:
         ttk.Label(src, foreground="#555", justify="left", text=(
             "自动：优先使用 LibreHardwareMonitor 的驱动读数；不可用时改用\n"
             "ACPI 热区温度。热区走系统性能计数器，普通权限也能读；\n"
-            "AMD 平台的驱动读数还需要安装 PawnIO 2.2 或更高版本。\n"
+            "AMD 平台的驱动读数还需要 PawnIO 2.2+，以管理员启动时会自动安装随包安装器。\n"
             "取不到时显示 --，不会重复上次的值。")
             ).pack(anchor="w", padx=8, pady=(0, 6))
 
@@ -1480,8 +1482,22 @@ class Overlay:
         st = self.hub.status
         lines = []
         lines.append(f"权限：{'管理员' if st.get('admin') else '普通用户（驱动读数不可用，CPU 温度改用热区计数器）'}")
-        lines.append("PawnIO：" + ("已安装" if st.get("pawnio") else
-                                  "未安装（仅 AMD 平台的驱动级 CPU 温度需要；Intel 平台通常不受影响）"))
+        pver = st.get("pawnio_version")
+        if st.get("pawnio"):
+            lines.append("PawnIO：" + (f"已安装（{pver}）" if pver else "已安装"))
+        else:
+            note = ""
+            result = st.get("pawnio_install") or {}
+            if result.get("action") == "failed":
+                note = (f"；自动安装失败（返回码 {result.get('code')}，"
+                        f"{result.get('message') or '未知原因'}），可手动运行包内 vendor\\pawnio\\PawnIO_setup.exe")
+            elif not st.get("admin"):
+                note = "；当前为普通用户，无法自动安装，请用「启动(管理员).bat」重新打开"
+            elif not os.path.exists(PAWNIO_SETUP):
+                note = "；未找到随包安装器 vendor\\pawnio\\PawnIO_setup.exe"
+            else:
+                note = "；仅 AMD 平台的驱动级 CPU 温度需要，Intel 平台通常不受影响"
+            lines.append("PawnIO：未安装" + note)
         version = st.get("lhm_version")
         lhm_label = f"LibreHardwareMonitor {version}" if version else "LibreHardwareMonitor"
         if st.get("probing"):
@@ -1514,8 +1530,8 @@ class Overlay:
         elif raw is not None:
             if not st.get("pawnio"):
                 lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。AMD 平台的驱动级"
-                             " CPU 温度需要 PawnIO 2.2 或更高版本，安装后重启本程序。"
-                             "下载：https://github.com/namazso/PawnIO.Setup/releases")
+                             " CPU 温度需要 PawnIO 2.2 或更高版本；程序会在管理员权限下自动安装"
+                             "（安装器随包附带），安装后重启本程序即可。")
             elif not st.get("admin"):
                 lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效）。"
                              "驱动读数需要管理员权限，请用「启动(管理员).bat」重新打开。")
@@ -1523,9 +1539,8 @@ class Overlay:
                 lines.append(f"CPU温度：LibreHardwareMonitor 返回 {raw}℃（无效），"
                              "驱动未就绪或传感器没有有效读数。")
         elif not st.get("pawnio") and st.get("lhm"):
-            lines.append("CPU温度：无有效读数。系统未检测到 PawnIO 驱动；AMD 平台需要安装"
-                         " PawnIO 2.2+ 后重启本程序。下载："
-                         "https://github.com/namazso/PawnIO.Setup/releases")
+            lines.append("CPU温度：无有效读数。系统未检测到 PawnIO 驱动；AMD 平台需要 PawnIO 2.2+，"
+                         "程序会在管理员权限下自动安装并提示重启。")
         elif not st.get("admin"):
             lines.append("CPU温度：无可用来源。驱动读数需要管理员权限，"
                          "请关掉本程序后双击「启动(管理员).bat」。")
@@ -1683,6 +1698,70 @@ def preflight(cfg: dict) -> list[str]:
         cfg["warned"] = sorted(warned | {p.split(" ")[0] for p in problems})
     return problems
 
+def _run_pawnio_installer() -> dict:
+    """带一个最小进度窗跑静默安装：安装期间界面必须保持响应。"""
+    win = tk.Tk()
+    win.title("性能悬浮窗")
+    win.resizable(False, False)
+    try:
+        win.attributes("-topmost", True)
+    except Exception:
+        pass
+    tk.Label(win, text="正在安装温度驱动（PawnIO）……",
+             font=("Microsoft YaHei UI", 10)).pack(padx=26, pady=(22, 6))
+    tk.Label(win, text="首次启动需要十几秒，完成后会自动继续。",
+             fg="#555555").pack(padx=26, pady=(0, 22))
+    win.update()
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=lambda: out.put(install_pawnio()), daemon=True,
+                     name="pawnio-install").start()
+    result = None
+    while result is None:
+        try:
+            win.update()
+        except tk.TclError:
+            break
+        try:
+            result = out.get_nowait()
+        except queue.Empty:
+            time.sleep(0.05)
+    try:
+        win.destroy()
+    except Exception:
+        pass
+    return result or {"action": "failed", "code": None, "message": "安装线程异常退出"}
+
+
+def _ensure_pawnio(cfg: dict) -> None:
+    """启动时按需静默安装随包的 PawnIO，让 AMD 平台开箱即可读驱动温度。"""
+    try:
+        plan = pawnio_install_needed(cfg.get("pawnio_setup") or "")
+    except Exception as exc:
+        log(f"PawnIO：检测失败 {type(exc).__name__}: {exc}")
+        return
+    if plan == "need_admin":
+        log("PawnIO：未安装或版本过旧，当前不是管理员，跳过自动安装")
+        return
+    if plan != "install":
+        return
+    log(f"PawnIO：开始静默安装（{PAWNIO_SETUP}）")
+    result = _run_pawnio_installer()
+    action, code = result.get("action"), result.get("code")
+    log(f"PawnIO：安装结果={action} 返回码={code} {result.get('message') or ''}".rstrip())
+    if action == "reboot":
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo("需要重启", "温度驱动 PawnIO 已安装，需要重启 Windows 后才能生效。")
+        root.destroy()
+    if action in ("installed", "reboot"):
+        cfg["pawnio_setup"] = PAWNIO_VERSION
+        try:
+            with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            log(f"PawnIO：写入安装标记失败 {type(exc).__name__}: {exc}")
+
+
 def main() -> int:
     if not ensure_single_instance():
         root = tk.Tk()
@@ -1711,6 +1790,7 @@ def main() -> int:
         messagebox.showwarning("缺少组件", "以下项目会显示 --：\n\n· " + "\n· ".join(problems)
                                + "\n\n双击「安装依赖.bat」可以自动补齐 Python 库。")
         root.destroy()
+    _ensure_pawnio(cfg)
     try:
         app = Overlay()
     except Exception as exc:

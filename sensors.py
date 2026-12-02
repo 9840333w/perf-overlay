@@ -107,6 +107,136 @@ def pawnio_installed() -> bool:
     return False
 
 
+PAWNIO_DIR = os.path.join(BASE_DIR, "vendor", "pawnio")
+PAWNIO_SETUP = os.path.join(PAWNIO_DIR, "PawnIO_setup.exe")
+PAWNIO_VERSION = "2.2.0"                 # 随包分发的安装器版本
+PAWNIO_MIN_VERSION = (2, 2, 0)           # LibreHardwareMonitor 0.9.6 要求的版本
+PAWNIO_LAST_RESULT: dict[str, object] | None = None
+
+
+def _version_tuple(text) -> tuple[int, ...]:
+    parts: list[int] = []
+    for chunk in str(text or "").replace("-", ".").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+        if len(parts) >= 4:
+            break
+    return tuple(parts)
+
+
+def _pawnio_registry_version() -> str | None:
+    """从卸载信息里读 PawnIO 的显示版本。"""
+    try:
+        import winreg
+    except Exception:
+        return None
+    paths = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
+    for path in paths:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as root:
+                for index in range(winreg.QueryInfoKey(root)[0]):
+                    try:
+                        with winreg.OpenKey(root, winreg.EnumKey(root, index)) as sub:
+                            name = winreg.QueryValueEx(sub, "DisplayName")[0]
+                            if "pawnio" not in str(name).lower():
+                                continue
+                            version = winreg.QueryValueEx(sub, "DisplayVersion")[0]
+                            if version:
+                                return str(version).strip()
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return None
+
+
+def _pawnio_driver_path() -> str | None:
+    """由服务登记的 ImagePath 找到驱动文件，用于读文件版本。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Services\PawnIO") as key:
+            image = str(winreg.QueryValueEx(key, "ImagePath")[0]).strip().strip('"')
+    except Exception:
+        image = ""
+    if image.lower().startswith("\\??\\"):
+        image = image[4:]
+    if image:
+        if not os.path.isabs(image):
+            image = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), image)
+        if os.path.exists(image):
+            return image
+    for root in {os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("ProgramW6432", r"C:\Program Files")}:
+        if not root:
+            continue
+        for name in ("PawnIO.sys", "PawnIO.dll"):
+            path = os.path.join(root, "PawnIO", name)
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def pawnio_version() -> str | None:
+    version = _pawnio_registry_version()
+    if version:
+        return version
+    path = _pawnio_driver_path()
+    return _file_version(path) if path else None
+
+
+def pawnio_install_needed(marker: str | None = None) -> str | None:
+    """返回 None 表示无需处理；"need_admin" 表示需要提权；"install" 表示可以静默安装。"""
+    if not os.path.exists(PAWNIO_SETUP):
+        return None
+    if pawnio_installed():
+        version = pawnio_version()
+        if version and _version_tuple(version) >= PAWNIO_MIN_VERSION:
+            return None
+        if not version and marker == PAWNIO_VERSION:
+            return None                 # 版本号读不出来，但本包已安装过，不重复写系统
+    if not is_admin():
+        return "need_admin"
+    return "install"
+
+
+def install_pawnio() -> dict[str, object]:
+    """静默安装随包分发的 PawnIO。返回结构化结果，供日志与状态页使用。"""
+    global PAWNIO_LAST_RESULT
+    result: dict[str, object] = {"action": "failed", "code": None, "installed": False,
+                                 "reboot": False, "message": ""}
+    if not os.path.exists(PAWNIO_SETUP):
+        result["message"] = f"缺少安装包 {PAWNIO_SETUP}"
+        PAWNIO_LAST_RESULT = result
+        return result
+    try:
+        proc = subprocess.run(
+            [PAWNIO_SETUP, "-install", "-silent"],
+            timeout=180,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        code = int(proc.returncode)
+    except Exception as exc:
+        result["message"] = f"安装程序启动失败：{type(exc).__name__}: {exc}"
+        PAWNIO_LAST_RESULT = result
+        return result
+    installed = pawnio_installed()
+    reboot = code in (3010, 1641)
+    result["code"] = code
+    result["installed"] = installed
+    result["reboot"] = reboot
+    if installed or code in (0, 3010, 1641):
+        result["action"] = "reboot" if reboot else "installed"
+    else:
+        result["message"] = "安装程序未报告成功"
+    PAWNIO_LAST_RESULT = result
+    return result
+
+
 def _file_version(path: str) -> str | None:
     """读 DLL 的文件版本，用于状态页显示当前内置的 LHM 版本。"""
     try:
@@ -165,6 +295,7 @@ class LhmSource:
         self.hw_status: dict[str, str] = {}
         self.stalled = False
         self.pawnio = pawnio_installed()
+        self.pawnio_version = pawnio_version()
         self.version = _file_version(os.path.join(VENDOR_DIR, "LibreHardwareMonitorLib.dll"))
         self.invalid_temps: dict[str, float] = {}      # 温度传感器返回的无效原始值（如 0.0）
         self.sensor_inventory: dict[str, list[str]] = {"cpu": [], "gpu": []}
@@ -860,7 +991,8 @@ class SensorHub:
             "thermal": False, "thermal_channel": None, "thermal_zone": None,
             "thermal_error": None, "cpu_temp_from": None, "stale_keys": [],
             "probing": True, "pawnio": self.lhm.pawnio, "lhm_version": self.lhm.version,
-            "lhm_sensors": {}, "invalid_keys": {},
+            "pawnio_version": self.lhm.pawnio_version, "pawnio_setup": PAWNIO_SETUP,
+            "pawnio_install": PAWNIO_LAST_RESULT, "lhm_sensors": {}, "invalid_keys": {},
         }
         try:
             import psutil  # noqa: F401
@@ -896,6 +1028,8 @@ class SensorHub:
             else:
                 self.status["lhm_error"] = self.lhm.error
             self.status["pawnio"] = self.lhm.pawnio
+            self.status["pawnio_version"] = self.lhm.pawnio_version
+            self.status["pawnio_install"] = PAWNIO_LAST_RESULT
             self.status["lhm_version"] = self.lhm.version
 
             # CPU 温度：优先使用驱动读数，不可用时改用 ACPI 热区

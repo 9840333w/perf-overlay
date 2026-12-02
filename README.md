@@ -5,8 +5,10 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 面向游戏的实时性能叠加层：背景全透明，字号可以很小，按住文字即可拖动定位，显示哪几项自己勾选，
 标签与数值分色显示（例如「CPU温度：`80℃`」两段颜色不同）。
 
-窗口无底板、不抢焦点、支持鼠标点击穿透，不会遮挡操作。程序不联网、不写注册表、不安装服务或驱动、
-不设置开机自启，退出后温度采集与帧率子进程立即全部释放，删除目录即为彻底卸载。
+窗口无底板、不抢焦点、支持鼠标点击穿透，不会遮挡操作。程序不联网、不设置开机自启；
+只有系统缺少 PawnIO 内核驱动时才会静默安装随包附带的官方安装器（用于 CPU 驱动级温度），
+其余不写注册表、不安装服务。退出后温度采集与帧率子进程立即全部释放，删除目录即为彻底卸载
+（已安装的 PawnIO 可在「应用和功能」中单独卸载）。
 
 ## 效果预览
 
@@ -33,6 +35,7 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要求已写入程序清单，每次启动都会请求管理员权限，
 目的是优先取得驱动级 CPU 温度；热区计数器本身不需要管理员权限，所以脚本版在普通权限下也能看到 CPU 温度。
+首次启动若缺少 PawnIO，会先显示一个安装进度窗口，自动装完随包的官方驱动后继续运行，无需手动操作。
 
 首次运行如果没有看到悬浮窗，检查系统托盘（Windows 11 上可能被收进通知区域的折叠菜单）。
 
@@ -107,8 +110,10 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 部分平台在 Windows 11 下无法加载 ring0 硬件监测驱动，此时 CPU 温度自动改用热区数值。
 AMD 平台（Ryzen 等）的驱动级 CPU 温度依赖 PawnIO 内核驱动：内置的 LibreHardwareMonitor 0.9.6
 在未安装 PawnIO 时会返回恒定的 0℃，程序会立即判定为无效并在状态页写明原因，不会把它当成真实温度。
-PawnIO 是独立组件，本程序不会自动安装或注册服务；需要驱动级读数的 AMD 用户可从
-https://github.com/namazso/PawnIO.Setup/releases 安装 2.2 或更高版本后重启程序。
+PawnIO 是独立组件，安装器随程序分发在 `vendor\pawnio\PawnIO_setup.exe`（官方数字签名，版本 2.2.0）。
+启动时若检测到未安装或版本低于 2.2，程序会以管理员权限静默安装，完成后直接生效；安装器若要求重启
+会弹窗提示。脚本版在普通权限下不会安装，状态页会提示改用 `启动(管理员).bat`。
+安装过的 PawnIO 可在「应用和功能」中单独卸载。
 热区温度与 CPU 封装温度不完全等价，通常略低且变化更平缓，适合作为趋势参考。
 任何一次读取失败、或读到 0℃ / 超范围值都会立即显示 `--`，不会继续显示上一次的历史数值；
 ACPI 热区连续 90 秒、LHM / nvidia-smi 传感器连续 5 分钟一个数不变，同样按无数据处理。
@@ -154,8 +159,8 @@ CPU 占用率与内存，其余各项先显示 `--`，探测完成后自动出�
 | 非中文 / 非英文 Windows | 未实测；热区计数器名已按本地化识别，但部分语言的热区对象名可能仍无法识别 |
 | 多屏不同缩放 | 未实测，可能影响窗口定位的像素换算 |
 
-CPU 温度依赖驱动读数或 ACPI 热区。AMD 平台未安装 PawnIO、且机器不暴露热区时，CPU 温度只能显示 `--`
-（这是 Windows 与硬件驱动的限制，程序不会为此补一个猜测值；状态页会明确提示 PawnIO 未安装）。
+CPU 温度依赖驱动读数或 ACPI 热区。AMD 平台 PawnIO 安装失败、且机器不暴露热区时，CPU 温度只能显示 `--`
+（这是 Windows 与硬件驱动的限制，程序不会为此补一个猜测值；状态页会写明安装失败原因或当前权限不足）。
 
 某台机器上某项长期显示 `--` 时，打开 设置 → 状态：它会逐条列出每个数据源（驱动、热区、nvidia-smi、
 各硬件）的探测结果，据此即可判断是「该机器不支持」还是「被安全软件拦截」。
@@ -175,7 +180,7 @@ CPU 温度依赖驱动读数或 ACPI 热区。AMD 平台未安装 PawnIO、且�
 2. **安全软件**：这是帧率项最常见的失败原因。硬件监测库加载、ETW 逐帧统计子进程、透明置顶窗口、全局热键
    这几个特征组合容易被误报，建议把整个目录加入白名单。帧率长期显示 `--` 时，先到安全软件的隔离区与拦截日志里
    确认 `vendor\presentmon\presentmon.exe` 有没有被处理掉，设置 → 状态 也会写明是启动失败还是目标未识别。
-   程序本身不联网、不写注册表、不装服务、不设自启。
+   程序本身不联网、不写注册表、不设自启；唯一会安装的系统组件是随包的 PawnIO 驱动。
 3. **反作弊**：带内核级反作弊的游戏对叠加层与 ETW 会话较敏感，建议先在游戏外运行一段时间确认无误，
    再决定是否在游戏内使用。
 
@@ -210,6 +215,7 @@ pyinstaller --noconfirm --clean --windowed --uac-admin --name 性能悬浮窗 --
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | 温度 / 占用率 / 功耗采集 | MPL-2.0 |
 | [HidSharp](https://github.com/IntergatedCircuits/HidSharp) | USB HID 设备访问（被上项依赖） | Apache-2.0 |
 | [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | 帧率逐帧统计 | MIT |
+| [PawnIO](https://github.com/namazso/PawnIO) / [PawnIO.Setup](https://github.com/namazso/PawnIO.Setup) | 驱动级硬件访问（随包安装器） | GPL-2.0 |
 | [psutil](https://github.com/giampaolo/psutil) | CPU 占用率、内存 | BSD-3-Clause |
 | [pythonnet](https://github.com/pythonnet/pythonnet) | 加载 .NET 监测库 | MIT |
 | [pywin32](https://github.com/mhammond/pywin32) | 托盘图标、全局热键 | PSF |
