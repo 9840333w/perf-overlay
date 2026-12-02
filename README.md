@@ -6,7 +6,7 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 标签与数值分色显示（例如「CPU温度：`80℃`」两段颜色不同）。
 
 窗口无底板、不抢焦点、支持鼠标点击穿透，不会遮挡操作。程序不联网、不设置开机自启；
-只有系统缺少 PawnIO 内核驱动时才会静默安装随包附带的官方安装器（用于 CPU 驱动级温度），
+系统缺少 PawnIO 内核驱动时会提示是否安装随包附带的官方安装器（可选，后台进行），
 其余不写注册表、不安装服务。退出后温度采集与帧率子进程立即全部释放，删除目录即为彻底卸载
 （已安装的 PawnIO 可在「应用和功能」中单独卸载）。
 
@@ -20,8 +20,8 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 | 版本 | 获取方式 | 说明 |
 |---|---|---|
-| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.7.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
-| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.7.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
+| 免安装 exe 版 | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-portable-v1.0.8.zip` | 解压双击 `性能悬浮窗.exe`，目标电脑无需安装 Python（压缩包约 15 MB，解压后约 36 MB） |
+| 脚本版（本仓库内容） | [Releases](https://github.com/9840333w/perf-overlay/releases/latest) 中的 `perf-overlay-script-v1.0.8.zip`，或直接下载仓库 ZIP、`git clone` | 需要 Python 3.10 及以上，便于阅读与修改源码 |
 
 两个版本功能一致，配置互相独立，各自在自己的目录下生成 `config.json`。
 
@@ -35,7 +35,8 @@ Lightweight transparent performance overlay for Windows games — live CPU/GPU t
 
 exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要求已写入程序清单，每次启动都会请求管理员权限，
 目的是优先取得驱动级 CPU 温度；热区计数器本身不需要管理员权限，所以脚本版在普通权限下也能看到 CPU 温度。
-首次启动若缺少 PawnIO，会先显示一个安装进度窗口，自动装完随包的官方驱动后继续运行，无需手动操作。
+首次启动若缺少 PawnIO，会弹窗说明并询问是否安装；选择安装后后台进行，不阻塞悬浮窗，装完重启本程序生效。
+启动时也可以选择「不再提示」，之后可在 设置 → 显示项 → PawnIO 温度驱动 里手动安装。
 
 首次运行如果没有看到悬浮窗，检查系统托盘（Windows 11 上可能被收进通知区域的折叠菜单）。
 
@@ -111,8 +112,9 @@ exe 版：双击 `性能悬浮窗.exe`，在 UAC 中选择「是」。提权要�
 AMD 平台（Ryzen 等）的驱动级 CPU 温度依赖 PawnIO 内核驱动：内置的 LibreHardwareMonitor 0.9.6
 在未安装 PawnIO 时会返回恒定的 0℃，程序会立即判定为无效并在状态页写明原因，不会把它当成真实温度。
 PawnIO 是独立组件，安装器随程序分发在 `vendor\pawnio\PawnIO_setup.exe`（官方数字签名，版本 2.2.0）。
-启动时若检测到未安装或版本低于 2.2，程序会以管理员权限静默安装，完成后直接生效；安装器若要求重启
-会弹窗提示。脚本版在普通权限下不会安装，状态页会提示改用 `启动(管理员).bat`。
+启动时若检测到未安装或版本低于 2.2，悬浮窗出现后会弹窗询问是否安装（默认「提示我」，可在设置中改为
+「自动安装」或「不处理」）。安装过程在后台进行，不阻塞悬浮窗；装完重启本程序生效。安装失败的版本不会
+每次启动反复重试，可在设置中手动重装。脚本版在普通权限下不会安装，状态页会提示改用 `启动(管理员).bat`。
 安装过的 PawnIO 可在「应用和功能」中单独卸载。
 热区温度与 CPU 封装温度不完全等价，通常略低且变化更平缓，适合作为趋势参考。
 任何一次读取失败、或读到 0℃ / 超范围值都会立即显示 `--`，不会继续显示上一次的历史数值；

@@ -34,6 +34,8 @@ MENU_ITEMS: list[tuple[str | None, str]] = [
 
 # 不同 pywin32 版本的 win32con 缺少部分通知图标常量，这里统一定义
 NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x00000001, 0x00000002, 0x00000004
+NIF_INFO = 0x00000010
+NIIF_INFO = 0x00000001
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0x00000000, 0x00000001, 0x00000002
 IMAGE_ICON, LR_LOADFROMFILE, LR_DEFAULTSIZE = 1, 0x00000010, 0x00000040
 IDI_APPLICATION = 32512
@@ -79,6 +81,19 @@ class TrayIcon(threading.Thread):
         self._hwnd = None
         self._nid: tuple | None = None
         self._ids = {i + 1: name for i, (name, _label) in enumerate(MENU_ITEMS) if name}
+
+    def notify(self, title: str, message: str) -> bool:
+        """弹出托盘气泡通知；托盘不可用时返回 False，由调用方回退。"""
+        if not self.available or not self._nid:
+            return False
+        try:
+            import win32gui
+            nid = (self._hwnd, 1, NIF_INFO, 0, 0, "",
+                   str(title)[:63], str(message)[:255], NIIF_INFO)
+            win32gui.Shell_NotifyIcon(NIM_MODIFY, nid)
+            return True
+        except Exception:
+            return False
 
     def stop(self) -> None:
         self._alive = False

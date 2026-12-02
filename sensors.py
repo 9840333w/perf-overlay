@@ -188,8 +188,30 @@ def pawnio_version() -> str | None:
     return _file_version(path) if path else None
 
 
-def pawnio_install_needed(marker: str | None = None) -> str | None:
-    """返回 None 表示无需处理；"need_admin" 表示需要提权；"install" 表示可以静默安装。"""
+def cpu_name() -> str:
+    """读注册表里的 CPU 型号，用于区分 AMD / Intel 的提示文案。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+    except Exception:
+        return ""
+
+
+def is_amd_cpu() -> bool:
+    return "amd" in cpu_name().lower()
+
+
+def pawnio_install_needed(marker: str | None = None, mode: str = "ask",
+                          failed_version: str | None = None) -> str | None:
+    """返回 None 表示无需处理；"need_admin" 表示需要提权；"install" 表示可以静默安装。
+
+    mode: ask / auto / off。off 表示用户明确关闭；failed_version 与随包版本相同
+    表示这个版本已经失败过，不再自动重试，避免每次启动都卡在安装器上。
+    """
+    if mode == "off":
+        return None
     if not os.path.exists(PAWNIO_SETUP):
         return None
     if pawnio_installed():
@@ -198,6 +220,8 @@ def pawnio_install_needed(marker: str | None = None) -> str | None:
             return None
         if not version and marker == PAWNIO_VERSION:
             return None                 # 版本号读不出来，但本包已安装过，不重复写系统
+    if failed_version and failed_version == PAWNIO_VERSION:
+        return None
     if not is_admin():
         return "need_admin"
     return "install"
@@ -215,7 +239,7 @@ def install_pawnio() -> dict[str, object]:
     try:
         proc = subprocess.run(
             [PAWNIO_SETUP, "-install", "-silent"],
-            timeout=180,
+            timeout=60,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
